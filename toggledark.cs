@@ -61,12 +61,18 @@ sealed class ToggleDark : NativeWindow
     static void Main()
     {
         using Mutex mutex = new(true, AppName, out bool firstInstance);
-        if (firstInstance) new ToggleDark().Run();
+        if (!firstInstance) return;
+
+        // This makes the process DPI-aware, and it has to come before any window object is constructed, this one and the
+        // tray icon's included: a NativeWindow keeps for good the DPI awareness that was in force when it was constructed,
+        // not when its handle is created. An unaware tray icon opens its menu at scaled-down cursor coordinates, which
+        // on a 200% screen is the middle of it.
+        ApplicationConfiguration.Initialize();
+        new ToggleDark().Run();
     }
 
     void Run()
     {
-        ApplicationConfiguration.Initialize();
         UpdateColorMode();
 
         // A plain hidden top-level window: receives WM_HOTKEY and the WM_SETTINGCHANGE broadcasts.
