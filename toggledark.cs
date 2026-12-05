@@ -1,24 +1,25 @@
 // toggledark - sits in the tray and flips Windows between light and dark mode on Ctrl+Alt+D.
 //
-// Build with the C# compiler that ships with Windows (no SDK or project file needed):
-//   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /optimize /target:winexe toggledark.cs
-//
-// That compiler only understands C# 5, so newer syntax (string interpolation, ?., out var) won't compile.
+// A file-based .NET 11 app, so there is no project file:
+//   dotnet run toggledark.cs             run from source
+//   dotnet publish toggledark.cs -o .    build toggledark.exe
 
-using System;
-using System.Drawing;
+#:property TargetFramework=net11.0-windows
+#:property OutputType=WinExe
+#:property UseWindowsForms=true
+#:property ApplicationHighDpiMode=PerMonitorV2
+#:property PublishAot=false
+#:property PublishSingleFile=true
+#:property SelfContained=true
+#:property PublishTrimmed=true
+#:property _SuppressWinFormsTrimError=true
+#:property BuiltInComInteropSupport=true
+#:property EnableCompressionInSingleFile=true
+#:property DebugType=none
+
 using System.Drawing.Drawing2D;
-using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
-using System.Windows.Forms;
 using Microsoft.Win32;
-
-[ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IDesktopWallpaper
-{
-    void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID, [MarshalAs(UnmanagedType.LPWStr)] string wallpaper);
-}
 
 sealed class ToggleDark : NativeWindow
 {
@@ -34,85 +35,73 @@ sealed class ToggleDark : NativeWindow
     // ----------------------------------------------------------------------------------------
 
     const string AppName = "toggledark";
-    const string PersonalizeKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    const string PersonalizeKey = @"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     const string RunKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 
     const uint MOD_ALT = 0x1, MOD_CONTROL = 0x2, MOD_SHIFT = 0x4, MOD_WIN = 0x8, MOD_NOREPEAT = 0x4000;
     const int WM_SETTINGCHANGE = 0x1A, WM_HOTKEY = 0x312;
     const uint SMTO_ABORTIFHUNG = 0x2;
-    const int HotkeyId = 1;
-    static readonly IntPtr HWND_BROADCAST = new IntPtr(0xffff);
+    const nint HWND_BROADCAST = 0xffff;
 
-    [DllImport("user32.dll", SetLastError = true)]
-    static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32")]
+    static extern bool RegisterHotKey(nint hWnd, int id, uint modifiers, Keys key);
 
-    [DllImport("user32.dll")]
-    static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32", CharSet = CharSet.Unicode)]
+    static extern nint SendMessageTimeout(nint hWnd, int msg, nuint wParam, string lParam, uint flags, uint timeout, out nuint result);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam,
-                                            uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+    // Tray icon: a half-filled circle, in whichever color contrasts with the taskbar.
+    static readonly Icon BlackIcon = DrawIcon(Color.Black), WhiteIcon = DrawIcon(Color.White);
 
-    [DllImport("user32.dll")]
-    static extern bool DestroyIcon(IntPtr hIcon);
-
-    readonly NotifyIcon tray = new NotifyIcon();
-    bool iconIsLight;
+    readonly NotifyIcon tray = new() { Text = $"{AppName} ({HotkeyName})" };
 
     [STAThread]
     static void Main()
     {
-        bool firstInstance;
-        using (new Mutex(true, AppName + "-single-instance", out firstInstance))
-        {
-            if (!firstInstance) return;
-            ToggleDark app = new ToggleDark();
-            if (app.Start()) Application.Run();
-        }
+        using Mutex mutex = new(true, AppName, out bool firstInstance);
+        if (firstInstance) new ToggleDark().Run();
     }
 
-    bool Start()
+    void Run()
     {
-        // A plain hidden top-level window: receives WM_HOTKEY and the WM_SETTINGCHANGE broadcasts.
-        CreateHandle(new CreateParams());
+        ApplicationConfiguration.Initialize();
 
-        if (!RegisterHotKey(Handle, HotkeyId, HotkeyModifiers | MOD_NOREPEAT, (uint)HotkeyKey))
+        // A plain hidden top-level window: receives WM_HOTKEY and the WM_SETTINGCHANGE broadcasts.
+        CreateHandle(new());
+
+        if (!RegisterHotKey(Handle, 1, HotkeyModifiers | MOD_NOREPEAT, HotkeyKey))
         {
-            MessageBox.Show(HotkeyName + " is already in use by another program.", AppName,
-                            MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return false;
+            MessageBox.Show($"{HotkeyName} is already in use by another program.", AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
         }
 
-        MenuItem startup = new MenuItem("Run at startup", delegate { RunAtStartup = !RunAtStartup; });
-        ContextMenu menu = new ContextMenu(new MenuItem[] {
-            new MenuItem("Toggle dark mode\t" + HotkeyName, delegate { ToggleAndReport(); }),
-            startup,
-            new MenuItem("-"),
-            new MenuItem("Exit", delegate { Exit(); }),
-        });
-        menu.Popup += delegate { startup.Checked = RunAtStartup; };
-
-        tray.ContextMenu = menu;
-        tray.Text = AppName + " (" + HotkeyName + ")";
-        tray.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ToggleAndReport(); };
+        ToolStripMenuItem startup = new("Run at startup", null, (_, _) => RunAtStartup = !RunAtStartup);
+        tray.ContextMenuStrip = new()
+        {
+            Items =
+            {
+                { $"Toggle dark mode ({HotkeyName})", null, (_, _) => ToggleAndReport() },
+                startup,
+                "-",
+                { "Exit", null, (_, _) => Application.ExitThread() },
+            },
+        };
+        tray.ContextMenuStrip.Opening += (_, _) => startup.Checked = RunAtStartup;
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ToggleAndReport(); };
         UpdateIcon();
         tray.Visible = true;
-        return true;
-    }
 
-    void Exit()
-    {
-        UnregisterHotKey(Handle, HotkeyId);
-        tray.Visible = false;
-        Application.ExitThread();
+        Application.Run();
+        tray.Dispose();
     }
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WM_HOTKEY && (int)m.WParam == HotkeyId) ToggleAndReport();
+        if (m.Msg == WM_HOTKEY) ToggleAndReport();
         else if (m.Msg == WM_SETTINGCHANGE) UpdateIcon();   // also catches changes made in Settings
         base.WndProc(ref m);
     }
+
+    void UpdateIcon() => tray.Icon = IsLight("SystemUsesLightTheme") ? BlackIcon : WhiteIcon;
 
     void ToggleAndReport()
     {
@@ -122,97 +111,69 @@ sealed class ToggleDark : NativeWindow
 
     static void Toggle()
     {
-        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(PersonalizeKey, true))
+        bool wasLight = IsLight("AppsUseLightTheme"), light = !wasLight;
+        SetLight("SystemUsesLightTheme", light);
+        SetLight("AppsUseLightTheme", light);
+
+        try { SetWallpaper(light ? LightWallpaper : DarkWallpaper); }
+        finally   // finish the theme switch even if the wallpaper couldn't be set
         {
-            int old = (int)key.GetValue("AppsUseLightTheme", 1);
-            int now = old == 0 ? 1 : 0;
-            key.SetValue("SystemUsesLightTheme", now, RegistryValueKind.DWord);
-            key.SetValue("AppsUseLightTheme", now, RegistryValueKind.DWord);
-
-            Exception wallpaperError = null;
-            try { SetWallpaper(now == 1 ? LightWallpaper : DarkWallpaper); }
-            catch (Exception e) { wallpaperError = e; }   // still finish the theme switch below
-
             // Required to make the taskbar pick up the new setting
-            UIntPtr result;
-            SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, UIntPtr.Zero, "ImmersiveColorSet",
-                               SMTO_ABORTIFHUNG, 1000, out result);
+            SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, 0, "ImmersiveColorSet", SMTO_ABORTIFHUNG, 1000, out _);
 
             // hack to make taskbars on all monitors pick up the change. Otherwise they get out of sync.
             // it works, even though it seems like it shouldn't.
-            key.SetValue("SystemUsesLightTheme", old, RegistryValueKind.DWord);
-            key.SetValue("SystemUsesLightTheme", now, RegistryValueKind.DWord);
-
-            if (wallpaperError != null) throw new Exception("Could not set wallpaper: " + wallpaperError.Message);
+            SetLight("SystemUsesLightTheme", wasLight);
+            SetLight("SystemUsesLightTheme", light);
         }
     }
 
+    static bool IsLight(string setting) => Registry.GetValue(PersonalizeKey, setting, null) is not 0;
+
+    static void SetLight(string setting, bool light) => Registry.SetValue(PersonalizeKey, setting, light ? 1 : 0);
+
     static void SetWallpaper(string pattern)
     {
-        string pictures = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Pictures");
-        string[] matches = Directory.GetFiles(pictures, pattern);
-        if (matches.Length == 0) return;
-        Array.Sort(matches, StringComparer.OrdinalIgnoreCase);
+        var pictures = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Pictures");
+        if (Directory.EnumerateFiles(pictures, pattern).Order().FirstOrDefault() is not { } file) return;
 
-        IDesktopWallpaper wallpaper = (IDesktopWallpaper)Activator.CreateInstance(
-            Type.GetTypeFromCLSID(new Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")));
-        try { wallpaper.SetWallpaper(null, matches[0]); }
-        finally { Marshal.ReleaseComObject(wallpaper); }
-    }
-
-    // Tray icon: a half-filled circle, drawn in whichever color contrasts with the taskbar.
-    void UpdateIcon()
-    {
-        bool light = (int)Registry.GetValue(@"HKEY_CURRENT_USER\" + PersonalizeKey, "SystemUsesLightTheme", 1) != 0;
-        Icon old = tray.Icon;
-        if (old != null && light == iconIsLight) return;
-
-        tray.Icon = DrawIcon(light ? Color.Black : Color.White);
-        iconIsLight = light;
-        if (old != null) old.Dispose();
+        var wallpaper = (IDesktopWallpaper)Activator.CreateInstance(Type.GetTypeFromCLSID(new("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD"))!)!;
+        wallpaper.SetWallpaper(null, file);
+        Marshal.ReleaseComObject(wallpaper);
     }
 
     static Icon DrawIcon(Color color)
     {
-        using (Bitmap bitmap = new Bitmap(32, 32))
-        {
-            using (Graphics g = Graphics.FromImage(bitmap))
-            using (Pen pen = new Pen(color, 3))
-            using (Brush brush = new SolidBrush(color))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.DrawEllipse(pen, 3, 3, 26, 26);
-                g.FillPie(brush, 3, 3, 26, 26, 90, 180);
-            }
-            IntPtr handle = bitmap.GetHicon();
-            try
-            {
-                // Clone so the returned Icon owns its own handle and we can free this one.
-                using (Icon borrowed = Icon.FromHandle(handle)) return (Icon)borrowed.Clone();
-            }
-            finally { DestroyIcon(handle); }
-        }
+        using Bitmap bitmap = new(32, 32);
+        using var g = Graphics.FromImage(bitmap);
+        using Pen pen = new(color, 3);
+        using SolidBrush brush = new(color);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.DrawEllipse(pen, 3, 3, 26, 26);
+        g.FillPie(brush, 3, 3, 26, 26, 90, 180);
+        return Icon.FromHandle(bitmap.GetHicon());   // never freed: only two are ever made, and they live as long as the app
     }
+
+    static string StartupCommand => $"\"{Environment.ProcessPath}\"";
 
     static bool RunAtStartup
     {
         get
         {
-            string command = Registry.GetValue(@"HKEY_CURRENT_USER\" + RunKey, AppName, null) as string;
-            return string.Equals(command, StartupCommand, StringComparison.OrdinalIgnoreCase);
+            using var run = Registry.CurrentUser.OpenSubKey(RunKey);
+            return StartupCommand.Equals(run?.GetValue(AppName) as string, StringComparison.OrdinalIgnoreCase);
         }
         set
         {
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
-            {
-                if (value) key.SetValue(AppName, StartupCommand);
-                else key.DeleteValue(AppName, false);
-            }
+            using var run = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (value) run.SetValue(AppName, StartupCommand);
+            else run.DeleteValue(AppName, false);
         }
     }
+}
 
-    static string StartupCommand
-    {
-        get { return "\"" + Application.ExecutablePath + "\""; }
-    }
+[ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDesktopWallpaper
+{
+    void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string? monitorID, [MarshalAs(UnmanagedType.LPWStr)] string wallpaper);
 }
