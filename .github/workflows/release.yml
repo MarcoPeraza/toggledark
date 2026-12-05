@@ -1,0 +1,52 @@
+# Builds toggledark.exe on every push to a branch and publishes it as a release.
+#
+# Releases are versioned by date, YY.M.D, with .1, .2 and so on added for the second and later ones of a day:
+# 26.12.4, then 26.12.4.1, then 26.12.4.2.
+
+name: Release
+
+on:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: write   # to create the tag and the release
+
+env:
+  TIME_ZONE: Eastern Standard Time   # whose days the versions go by
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Build
+        run: dotnet publish toggledark.cs -o publish
+
+      - name: Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $date = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, $env:TIME_ZONE).ToString('yy.M.d')
+
+          for ($try = 1; ; $try++) {
+              # Today's releases so far, each as the number after its date: 0 for the first, which has none.
+              $tags = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$date" --paginate --jq '.[].ref'
+              if ($LASTEXITCODE -ne 0) { throw "Couldn't list the tags." }
+              $taken = @($tags | ForEach-Object { if ($_ -match "^refs/tags/$([regex]::Escape($date))(\.(?<r>\d+))?$") { [int]$Matches.r } })
+              $version = if ($taken.Count -eq 0) { $date } else { "$date.$(($taken | Measure-Object -Maximum).Maximum + 1)" }
+
+              # Creating the tag claims the version. It fails if a build running alongside this one has just taken it,
+              # in which case go around again for the next.
+              gh api "repos/$env:GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$version" -f "sha=$env:GITHUB_SHA" --silent
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($try -eq 5) { throw "Couldn't create a tag for the release." }
+          }
+
+          gh release create $version publish/toggledark.exe --verify-tag --title $version --generate-notes
