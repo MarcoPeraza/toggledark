@@ -65,6 +65,7 @@ sealed class ToggleDark : NativeWindow
     void Run()
     {
         ApplicationConfiguration.Initialize();
+        UpdateColorMode();
 
         // A plain hidden top-level window: receives WM_HOTKEY and the WM_SETTINGCHANGE broadcasts.
         CreateHandle(new());
@@ -100,7 +101,11 @@ sealed class ToggleDark : NativeWindow
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_HOTKEY) ToggleAndReport();
-        else if (m.Msg == WM_SETTINGCHANGE) UpdateIcon();   // also catches changes made in Settings
+        else if (m.Msg == WM_SETTINGCHANGE)   // also catches changes made in Settings
+        {
+            UpdateIcon();
+            UpdateColorMode();
+        }
         else if (m.Msg == WM_APP)
         {
             WatchSettings();
@@ -142,9 +147,17 @@ sealed class ToggleDark : NativeWindow
         using (dialog = new()) dialog.ShowDialog();
         dialog = null;
         ApplyHotkey();
+        UpdateColorMode();
     }
 
     void UpdateIcon() => tray.Icon = IsLight("SystemUsesLightTheme") ? BlackIcon : WhiteIcon;
+
+    // Makes the menu and the dialog light or dark, as the system has apps be. WinForms doesn't keep up with the system by
+    // itself, and a window gets its look for good when it's created, so an open dialog is left as it is until it's closed.
+    void UpdateColorMode()
+    {
+        if (dialog == null) Application.SetColorMode(Application.SystemColorMode);
+    }
 
     void ToggleAndReport()
     {
