@@ -18,6 +18,8 @@
 #:property EnableCompressionInSingleFile=true
 #:property DebugType=none
 
+#pragma warning disable CA1416 // annoying warning that certain functions are only available on Windows.
+
 using System.Drawing.Drawing2D;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
