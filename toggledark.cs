@@ -9,6 +9,7 @@
 #:property OutputType=WinExe
 #:property UseWindowsForms=true
 #:property ApplicationHighDpiMode=PerMonitorV2
+#:property ApplicationIcon=toggledark.ico
 #:property PublishAot=false
 #:property PublishSingleFile=true
 #:property SelfContained=true
