@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The manifest of the MSIX package that goes to the Microsoft Store. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap desktop desktop6 rescap">
+
+  <!-- Name, Publisher and PublisherDisplayName below are stand-ins. The Store takes a package only with the values it
+       gave the app: copy them from Partner Center, under Product identity. The build fills in Version. -->
+  <Identity
+    Name="MarcoPeraza.toggledark"
+    Publisher="CN=00000000-0000-0000-0000-000000000000"
+    Version="0.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>toggledark</DisplayName>
+    <PublisherDisplayName>Marco A. Peraza</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+
+    <!-- A package's writes to HKCU normally go to a private copy of the registry that only it sees. That would make
+         the toggle do nothing, as Windows would never see the theme change, and would hide the settings from regedit. -->
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+  </Properties>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Dependencies>
+    <!-- 10.0.19041 (Windows 10 2004) is the first version that can turn registry virtualization off. -->
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Applications>
+    <Application Id="toggledark" Executable="toggledark.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="toggledark"
+        Description="Flips Windows between light and dark mode from the tray or with a hotkey."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+
+      <Extensions>
+        <!-- What "Run at startup" in the tray menu turns on and off. TaskId is the name toggledark.cs asks for it by. -->
+        <desktop:Extension Category="windows.startupTask" Executable="toggledark.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="toggledark" Enabled="false" DisplayName="toggledark" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />   <!-- needed to turn registry virtualization off -->
+  </Capabilities>
+</Package>

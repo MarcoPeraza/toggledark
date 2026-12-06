@@ -1,0 +1,73 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>toggledark.ico</ApplicationIcon>
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>true</PublishTrimmed>
+    <_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <!-- On its own, the app is published as a single exe. -->
+  <PropertyGroup Condition="'$(Msix)' == ''">
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <!-- With -p:Msix=forstore or -p:Msix=unsigned it's published as an MSIX package instead, toggledark_forstore.msix or
+       toggledark_unsigned.msix. The package is made from Package.appxmanifest, the logos in Assets and the app as
+       separate files: the packaging can't take a single exe.
+
+       Neither package is signed. The one for the Store is signed by the Store, and can't be installed until then.
+       The unsigned one is for trying the package out: it's the same but for a marker that lets Windows install it as
+       it is, and that the Store wouldn't take. From an elevated PowerShell:
+         Add-AppxPackage toggledark_unsigned.msix -AllowUnsigned -->
+  <PropertyGroup Condition="'$(Msix)' != ''">
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <GenerateAppxPackageOnBuild>true</GenerateAppxPackageOnBuild>
+    <AppxPackageSigningEnabled>false</AppxPackageSigningEnabled>
+    <AppxBundle>Never</AppxBundle>
+    <AppxPackageOutput>$(MSBuildProjectDirectory)\toggledark_$(Msix).msix</AppxPackageOutput>
+    <AppxPackageDir>$(BaseIntermediateOutputPath)AppPackages\</AppxPackageDir>   <!-- keeps the install scripts that get made along with it out of the way -->
+    <ValidatePresenceOfAppxManifestItemsDependsOn>StampManifest</ValidatePresenceOfAppxManifestItemsDependsOn>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(Msix)' != ''">
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.261119100" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" PrivateAssets="all" />
+    <AppxManifest Include="$(BaseIntermediateOutputPath)Package.appxmanifest" />
+    <Content Include="Assets\**" />
+  </ItemGroup>
+
+  <!-- The manifest that goes into the package is a copy of Package.appxmanifest with two things filled in.
+
+       One is the version, from -p:Version=26.12.4, made four parts long as a package's has to be. The Store keeps the
+       fourth part for itself, so in its package that is always 0: a day's later releases, such as 26.12.4.1, get the
+       same package version as its first, and only one of them can go to the Store.
+
+       The other, in the unsigned package, is the marker that lets it be installed, which goes on the publisher. -->
+  <Target Name="StampManifest">
+    <PropertyGroup>
+      <ManifestNamespace>&lt;Namespace Prefix="m" Uri="http://schemas.microsoft.com/appx/manifest/foundation/windows10" /&gt;</ManifestNamespace>
+      <Revision>$([System.Math]::Max(0, $([System.Version]::Parse('$(Version)').Revision)))</Revision>
+      <Revision Condition="'$(Msix)' == 'forstore'">0</Revision>
+    </PropertyGroup>
+    <Copy SourceFiles="Package.appxmanifest" DestinationFiles="@(AppxManifest)" />
+    <XmlPoke XmlInputPath="@(AppxManifest)" Namespaces="$(ManifestNamespace)" Query="/m:Package/m:Identity/@Version"
+             Value="$([System.Version]::Parse('$(Version)').ToString(3)).$(Revision)" />
+    <XmlPeek XmlInputPath="@(AppxManifest)" Namespaces="$(ManifestNamespace)" Query="/m:Package/m:Identity/@Publisher">
+      <Output TaskParameter="Result" PropertyName="Publisher" />
+    </XmlPeek>
+    <XmlPoke Condition="'$(Msix)' == 'unsigned'" XmlInputPath="@(AppxManifest)" Namespaces="$(ManifestNamespace)"
+             Query="/m:Package/m:Identity/@Publisher" Value="$(Publisher), OID.2.25.311729368913984317654407730594956997722=1" />
+  </Target>
+
+</Project>

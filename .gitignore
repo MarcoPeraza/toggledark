@@ -1,1 +1,4 @@
 toggledark.exe
+*.msix
+bin/
+obj/

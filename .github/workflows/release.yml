@@ -1,4 +1,5 @@
-# Builds toggledark.exe on every push to a branch and publishes it as a release.
+# Builds toggledark.exe and its unsigned MSIX package on every push to a branch, and publishes them as a release. Also
+# builds the MSIX package for the Microsoft Store.
 #
 # Releases are versioned by date, YY.M.D, with .1, .2 and so on added for the second and later ones of a day:
 # 26.12.4, then 26.12.4.1, then 26.12.4.2.
@@ -26,9 +27,10 @@ jobs:
           dotnet-version: 11.0.x
 
       - name: Build
-        run: dotnet publish toggledark.cs -o publish
+        run: dotnet publish -o publish
 
-      - name: Release
+      - name: Version
+        id: version
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,4 +51,27 @@ jobs:
               if ($try -eq 5) { throw "Couldn't create a tag for the release." }
           }
 
-          gh release create $version publish/toggledark.exe --verify-tag --title $version --generate-notes
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Package for the release
+        run: dotnet publish -p:Msix=unsigned -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Package for the Store
+        run: dotnet publish -p:Msix=forstore -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $notes = 'toggledark.exe runs as it is. toggledark_unsigned.msix is the same app as a package, which Windows 11 ' +
+              'installs from an elevated PowerShell: `Add-AppxPackage toggledark_unsigned.msix -AllowUnsigned`'
+          gh release create $env:VERSION publish/toggledark.exe toggledark_unsigned.msix --verify-tag --title $env:VERSION --generate-notes --notes $notes
+
+      # The Store's package is no part of the release: nobody could install it from there, as it's the Store that
+      # signs it. It's kept with this run instead, to be downloaded and submitted in Partner Center.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: toggledark-${{ steps.version.outputs.version }}-forstore
+          path: toggledark_forstore.msix

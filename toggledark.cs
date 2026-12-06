@@ -1,23 +1,9 @@
 // toggledark - sits in the tray and flips Windows between light and dark mode on a hotkey (Ctrl+Alt+D unless changed).
 // The hotkey and each mode's wallpaper are set in the tray menu's Settings dialog or in the registry: see Settings below.
 //
-// A file-based .NET 11 app, so there is no project file:
-//   dotnet run toggledark.cs             run from source
-//   dotnet publish toggledark.cs -o .    build toggledark.exe
-
-#:property TargetFramework=net11.0-windows
-#:property OutputType=WinExe
-#:property UseWindowsForms=true
-#:property ApplicationHighDpiMode=PerMonitorV2
-#:property ApplicationIcon=toggledark.ico
-#:property PublishAot=false
-#:property PublishSingleFile=true
-#:property SelfContained=true
-#:property PublishTrimmed=true
-#:property _SuppressWinFormsTrimError=true
-#:property BuiltInComInteropSupport=true
-#:property EnableCompressionInSingleFile=true
-#:property DebugType=none
+// A .NET 11 app:
+//   dotnet run     run from source
+//   ./build.ps1    build toggledark.exe, and the MSIX packages of it that toggledark.csproj describes
 
 #pragma warning disable CA1416 // annoying warning that certain functions are only available on Windows.
 
@@ -26,6 +12,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
+using Windows.ApplicationModel;
 
 sealed class ToggleDark : NativeWindow
 {
@@ -37,6 +24,10 @@ sealed class ToggleDark : NativeWindow
     const uint SMTO_ABORTIFHUNG = 0x2;
     const nint HWND_BROADCAST = 0xffff;
     const uint REG_NOTIFY_CHANGE_LAST_SET = 0x4;
+    const int APPMODEL_ERROR_NO_PACKAGE = 15700;
+
+    [DllImport("kernel32")]
+    static extern int GetCurrentPackageFullName(ref int length, nint fullName);
 
     [DllImport("user32", CharSet = CharSet.Unicode)]
     static extern nint SendMessageTimeout(nint hWnd, int msg, nuint wParam, string lParam, uint flags, uint timeout, out nuint result);
@@ -79,7 +70,7 @@ sealed class ToggleDark : NativeWindow
         // A plain hidden top-level window: receives WM_HOTKEY and the WM_SETTINGCHANGE broadcasts.
         CreateHandle(new());
 
-        ToolStripMenuItem startup = new("Run at startup", null, (_, _) => RunAtStartup = !RunAtStartup);
+        ToolStripMenuItem startup = new("Run at startup", null, (_, _) => Report(() => RunAtStartup = !RunAtStartup));
         toggleItem.Click += (_, _) => ToggleAndReport();
         tray.ContextMenuStrip = new()
         {
@@ -168,9 +159,12 @@ sealed class ToggleDark : NativeWindow
         if (dialog == null) Application.SetColorMode(Application.SystemColorMode);
     }
 
-    void ToggleAndReport()
+    void ToggleAndReport() => Report(Toggle);
+
+    // Does the action, and says so in a balloon if it fails.
+    void Report(Action action)
     {
-        try { Toggle(); }
+        try { action(); }
         catch (Exception e) { tray.ShowBalloonTip(5000, AppName, e.Message, ToolTipIcon.Error); }
     }
 
@@ -232,20 +226,49 @@ sealed class ToggleDark : NativeWindow
 
     static string StartupCommand => $"\"{Environment.ProcessPath}\"";
 
+    // Whether the app is running from its MSIX package, as installed from the Store, and not as a plain exe.
+    static readonly bool Packaged = IsPackaged();
+
+    static bool IsPackaged()
+    {
+        int length = 0;
+        return GetCurrentPackageFullName(ref length, 0) != APPMODEL_ERROR_NO_PACKAGE;
+    }
+
+    // A plain exe starts with Windows by an entry under the Run key. A package can't use one, as its folder changes with
+    // every update: it has the startup task that Package.appxmanifest declares, which also puts it in Settings > Apps > Startup.
     static bool RunAtStartup
     {
         get
         {
+            if (Packaged) return IsEnabled(GetStartupTask().State);
+
             using var run = Registry.CurrentUser.OpenSubKey(RunKey);
             return StartupCommand.Equals(run?.GetValue(AppName) as string, StringComparison.OrdinalIgnoreCase);
         }
         set
         {
+            if (Packaged)
+            {
+                var task = GetStartupTask();
+                if (!value) task.Disable();
+                else if (!IsEnabled(task.RequestEnableAsync().AsTask().GetAwaiter().GetResult()))
+                {
+                    // Once the user has turned the task off in Settings or Task Manager, only they can turn it back on.
+                    throw new InvalidOperationException($"Windows has {AppName} turned off under Settings > Apps > Startup. Turn it on there.");
+                }
+                return;
+            }
+
             using var run = Registry.CurrentUser.CreateSubKey(RunKey);
             if (value) run.SetValue(AppName, StartupCommand);
             else run.DeleteValue(AppName, false);
         }
     }
+
+    static StartupTask GetStartupTask() => StartupTask.GetAsync(AppName).AsTask().GetAwaiter().GetResult();
+
+    static bool IsEnabled(StartupTaskState state) => state is StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy;
 }
 
 // The settings are string values under HKCU\Software\toggledark, named as the properties here. They can be edited there
